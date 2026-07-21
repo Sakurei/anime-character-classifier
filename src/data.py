@@ -1,0 +1,91 @@
+import random
+from collections import defaultdict
+from pathlib import Path
+
+from torch.utils.data import Subset
+from torchvision import transforms
+from torchvision.datasets import ImageFolder
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "archive" / "dataset"
+
+IMAGENET_MEAN = [0.485, 0.456, 0.406]
+IMAGENET_STD = [0.229, 0.224, 0.225]
+
+TRAIN_TRANSFORM = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
+    transforms.ToTensor(),
+    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+])
+
+# Stronger augmentation for the v2 fine-tuning experiment: crop jitter + rotation
+# on top of the baseline flip/color-jitter, aimed at fighting the overfitting seen
+# with TRAIN_TRANSFORM (train acc ~100% vs val ~86%).
+TRAIN_TRANSFORM_STRONG = transforms.Compose([
+    transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(10),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
+    transforms.ToTensor(),
+    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+])
+
+VAL_TRANSFORM = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+])
+
+
+def stratified_split(data_dir=DATA_DIR, val_ratio=0.2, seed=42):
+    """Split ImageFolder indices per class so every character is represented
+    proportionally in both train and val sets."""
+    train_base = ImageFolder(data_dir, transform=TRAIN_TRANSFORM)
+    val_base = ImageFolder(data_dir, transform=VAL_TRANSFORM)
+
+    class_indices = defaultdict(list)
+    for idx, target in enumerate(train_base.targets):
+        class_indices[target].append(idx)
+
+    rng = random.Random(seed)
+    train_idx, val_idx = [], []
+    for indices in class_indices.values():
+        indices = indices.copy()
+        rng.shuffle(indices)
+        split_point = int(len(indices) * (1 - val_ratio))
+        train_idx.extend(indices[:split_point])
+        val_idx.extend(indices[split_point:])
+
+    train_ds = Subset(train_base, train_idx)
+    val_ds = Subset(val_base, val_idx)
+    return train_ds, val_ds, train_base.classes
+
+
+def stratified_split_train_val_test(data_dir=DATA_DIR, val_ratio=0.15, test_ratio=0.15, seed=42, train_transform=TRAIN_TRANSFORM):
+    """Same idea as stratified_split, but carves out a held-out test set too.
+    Val is used during training for model selection; test is only scored once
+    at the end for an unbiased final number."""
+    train_base = ImageFolder(data_dir, transform=train_transform)
+    val_base = ImageFolder(data_dir, transform=VAL_TRANSFORM)
+    test_base = ImageFolder(data_dir, transform=VAL_TRANSFORM)
+
+    class_indices = defaultdict(list)
+    for idx, target in enumerate(train_base.targets):
+        class_indices[target].append(idx)
+
+    rng = random.Random(seed)
+    train_idx, val_idx, test_idx = [], [], []
+    for indices in class_indices.values():
+        indices = indices.copy()
+        rng.shuffle(indices)
+        n_val = round(len(indices) * val_ratio)
+        n_test = round(len(indices) * test_ratio)
+        val_idx.extend(indices[:n_val])
+        test_idx.extend(indices[n_val:n_val + n_test])
+        train_idx.extend(indices[n_val + n_test:])
+
+    train_ds = Subset(train_base, train_idx)
+    val_ds = Subset(val_base, val_idx)
+    test_ds = Subset(test_base, test_idx)
+    return train_ds, val_ds, test_ds, train_base.classes
