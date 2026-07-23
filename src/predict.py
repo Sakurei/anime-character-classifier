@@ -11,13 +11,43 @@ from data import IMAGENET_MEAN, IMAGENET_STD
 from face_crop import detect_and_crop_face
 
 CHECKPOINT_DIR = Path(__file__).resolve().parent.parent / "checkpoints"
-DEFAULT_CHECKPOINT = CHECKPOINT_DIR / "finetuned_v2_best.pt"
+DEFAULT_CHECKPOINT = CHECKPOINT_DIR / "finetuned_v5_zoomout_best.pt"
 
 INFERENCE_TRANSFORM = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
 ])
+
+# Each entry is one "view" of the input image fed to the model at prediction
+# time. Predictions from all views get averaged (TTA) instead of trusting a
+# single view.
+TTA_TRANSFORMS = [
+    transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]),
+    transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.RandomHorizontalFlip(p=1.0),  # always flip
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]),
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.CenterCrop(224),  # slight zoom-in
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]),
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.CenterCrop(224),
+        transforms.RandomHorizontalFlip(p=1.0),
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]),
+]
 
 
 def load_model(checkpoint_path=DEFAULT_CHECKPOINT, device=None):
@@ -40,17 +70,23 @@ def load_model(checkpoint_path=DEFAULT_CHECKPOINT, device=None):
     return model, classes, device
 
 
-def predict(image_path, model, classes, device, top_k=5, crop_face=True):
+def predict(image_path, model, classes, device, top_k=5, crop_face=True, use_tta=True):
     image = Image.open(image_path).convert("RGB")
     face_found = False
     if crop_face:
         image, face_found = detect_and_crop_face(image)
 
-    tensor = INFERENCE_TRANSFORM(image).unsqueeze(0).to(device)
-
-    with torch.no_grad():
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=1).squeeze(0)
+    if use_tta:
+        # run every "view" of the image, average the resulting probabilities
+        batch = torch.stack([t(image) for t in TTA_TRANSFORMS]).to(device)
+        with torch.no_grad():
+            logits = model(batch)
+            probs = torch.softmax(logits, dim=1).mean(dim=0)
+    else:
+        tensor = INFERENCE_TRANSFORM(image).unsqueeze(0).to(device)
+        with torch.no_grad():
+            logits = model(tensor)
+            probs = torch.softmax(logits, dim=1).squeeze(0)
 
     top_probs, top_idx = probs.topk(top_k)
     results = [(classes[idx], prob.item()) for idx, prob in zip(top_idx.tolist(), top_probs)]
@@ -63,11 +99,13 @@ def main():
     parser.add_argument("--checkpoint", type=str, default=str(DEFAULT_CHECKPOINT))
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--no-face-crop", action="store_true", help="Skip face detection/crop preprocessing")
+    parser.add_argument("--no-tta", action="store_true", help="Skip test-time augmentation (single view only)")
     args = parser.parse_args()
 
     model, classes, device = load_model(Path(args.checkpoint))
     results, face_found = predict(
-        args.image, model, classes, device, top_k=args.top_k, crop_face=not args.no_face_crop
+        args.image, model, classes, device,
+        top_k=args.top_k, crop_face=not args.no_face_crop, use_tta=not args.no_tta,
     )
 
     print(f"\nPrediksi buat: {args.image}")

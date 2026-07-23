@@ -2,6 +2,7 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
+from PIL import Image
 from torch.utils.data import Subset
 from torchvision import transforms
 from torchvision.datasets import ImageFolder
@@ -10,6 +11,36 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "archive" / "dataset"
 
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
+
+
+class RandomZoomOut:
+    """Paste the image onto a larger canvas at a random position, so the face
+    becomes a smaller part of a bigger frame -- simulating the "zoomed out"
+    framing of real-world illustrations, which our tightly-cropped training
+    images never show the model.
+    """
+
+    def __init__(self, max_scale=2.5, p=0.5):
+        self.max_scale = max_scale  # how much bigger the canvas can be, e.g. 2.5 = up to 2.5x the original size
+        self.p = p  # probability of applying this per image; the rest stay untouched
+
+    def __call__(self, img):
+        if random.random() > self.p:
+            return img
+
+        w, h = img.size
+        scale = random.uniform(1.2, self.max_scale)
+        canvas_w, canvas_h = int(w * scale), int(h * scale)
+
+        # random flat background color -- crude, but cheap and good enough
+        # to teach the model "the face isn't always filling the whole frame"
+        bg_color = tuple(random.randint(0, 255) for _ in range(3))
+        canvas = Image.new("RGB", (canvas_w, canvas_h), bg_color)
+
+        x = random.randint(0, canvas_w - w)
+        y = random.randint(0, canvas_h - h)
+        canvas.paste(img, (x, y))
+        return canvas
 
 TRAIN_TRANSFORM = transforms.Compose([
     transforms.Resize((224, 224)),
@@ -33,6 +64,20 @@ TRAIN_TRANSFORM_STRONG = transforms.Compose([
 
 VAL_TRANSFORM = transforms.Compose([
     transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+])
+
+# v5 experiment: same augmentation as TRAIN_TRANSFORM_STRONG, plus RandomZoomOut
+# applied first (on the raw PIL image, before resize/crop) so the model also
+# sees faces as a small part of a bigger frame -- targeting the real-world
+# "full illustration" distribution shift diagnosed from out-of-dataset test images.
+TRAIN_TRANSFORM_ZOOMOUT = transforms.Compose([
+    RandomZoomOut(max_scale=2.5, p=0.5),
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(10),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
     transforms.ToTensor(),
     transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
 ])
