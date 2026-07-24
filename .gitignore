@@ -16,3 +16,6 @@ checkpoints/
 
 # Scratch test images
 test_image/
+
+# Tuning result archives (large, regenerate via notebooks)
+hasilTuning.zip
